@@ -3,18 +3,21 @@
 Password Strength & Policy Auditor
 
 Educational tool for evaluating password strength using basic security rules,
-estimated entropy, common-password checks, and secure password generation.
+estimated entropy, common-password checks, k-anonymity HIBP breach checks, 
+and secure password generation.
 
 Do not provide real passwords through command-line arguments on shared systems.
 Use this only for passwords you own or for authorized educational testing.
 """
 
 import argparse
+import hashlib
 import math
 import re
 import secrets
 import string
 from getpass import getpass
+import requests
 
 
 COMMON_PASSWORDS = {
@@ -142,6 +145,35 @@ def contains_common_word(password):
     return any(word in lowered for word in weak_words)
 
 
+def check_hibp_breach(password):
+    """
+    Check if a password has been exposed in data breaches using 
+    Have I Been Pwned's k-anonymity API (Free, no API key required).
+    Only sends the first 5 characters of the SHA-1 hash for complete privacy.
+    """
+    sha1_hash = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    prefix, suffix = sha1_hash[:5], sha1_hash[5:]
+    
+    url = f"https://api.pwnedpasswords.com/range/{prefix}"
+    
+    try:
+        response = requests.get(url, timeout=5)
+        if response.status_code != 200:
+            return None  # API error or network issue
+            
+        for line in response.text.splitlines():
+            if ":" not in line:
+                continue
+            hash_suffix, count_str = line.split(":")
+            if hash_suffix == suffix:
+                return int(count_str)
+                
+    except requests.RequestException:
+        return None  # Handle offline/firewall failures gracefully
+        
+    return 0  # Not found in the breach database
+
+
 def check_policy(password, policy_name):
     """Audit a password against a selected policy and return findings."""
     policy = POLICIES[policy_name]
@@ -194,6 +226,12 @@ def check_policy(password, policy_name):
         findings.append("Contains a predictable sequence, such as 1234 or qwer.")
         suggestions.append("Avoid keyboard and number sequences.")
 
+    # Check Have I Been Pwned API via k-anonymity
+    breach_count = check_hibp_breach(password)
+    if breach_count is not None and breach_count > 0:
+        findings.append(f"Found in public data breaches ({breach_count:,} times).")
+        suggestions.append("This password has leaked online. Never use a breached password.")
+
     entropy = estimate_entropy(password)
 
     if entropy < policy["min_entropy"]:
@@ -215,6 +253,7 @@ def check_policy(password, policy_name):
         "has_upper": has_upper,
         "has_digit": has_digit,
         "has_symbol": has_symbol,
+        "hibp_checked": breach_count is not None,
     }
 
 
@@ -251,11 +290,11 @@ def print_report(result):
     print("\n" + "=" * 55)
     print("PASSWORD AUDIT REPORT")
     print("=" * 55)
-    print(f"Policy:             {result['policy'].title()}")
-    print(f"Password length:    {result['length']}")
-    print(f"Estimated entropy:  {result['entropy']:.1f} bits")
-    print(f"Security score:     {score}/100")
-    print(f"Strength rating:    {label}")
+    print(f"Policy:              {result['policy'].title()}")
+    print(f"Password length:     {result['length']}")
+    print(f"Estimated entropy:   {result['entropy']:.1f} bits")
+    print(f"Security score:      {score}/100")
+    print(f"Strength rating:     {label}")
     print("-" * 55)
 
     print("Character checks:")
@@ -263,6 +302,7 @@ def print_report(result):
     print(f"  Uppercase letters: {'Yes' if result['has_upper'] else 'No'}")
     print(f"  Digits:            {'Yes' if result['has_digit'] else 'No'}")
     print(f"  Symbols:           {'Yes' if result['has_symbol'] else 'No'}")
+    print(f"  HIBP Breach Check: {'Performed' if result['hibp_checked'] else 'Skipped (Offline)'}")
 
     if not result["findings"]:
         print("\nResult: Password satisfies all selected policy checks.")
